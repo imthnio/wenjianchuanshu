@@ -1508,10 +1508,10 @@ body{margin:0;min-height:100vh;background:var(--page);color:var(--ink);letter-sp
 ::selection{background:var(--on);color:var(--on-ink)}
 .wrap{margin:0 auto;padding:20px 16px 96px}
 .wrap-sm{max-width:none;padding:0;min-height:100vh;background:radial-gradient(900px 420px at 15% -10%,rgba(123,97,255,.13),transparent 60%),radial-gradient(800px 420px at 100% 110%,rgba(31,184,154,.13),transparent 55%)}
-.wrap-md{max-width:1220px;padding:22px 16px 88px}
+.wrap-md{max-width:none;padding:16px 16px 72px}
 .wrap-lg{max-width:none;padding:0}
-.page-note .wrap-lg{max-width:1200px;padding:22px 16px 88px}
-.page-read .wrap-md{max-width:960px}
+.page-note .wrap-lg{max-width:none;padding:16px 16px 72px}
+.page-read .wrap-md{max-width:none}
 h1{font-size:23px;line-height:1.25;margin:0 0 6px;letter-spacing:-.035em;font-weight:760}
 h2{font-size:17px;margin:0 0 4px;display:flex;align-items:center;gap:7px;letter-spacing:-.025em;font-weight:720;line-height:1.35}
 h3{font-size:14.5px;margin:0 0 10px;letter-spacing:-.015em;font-weight:680}
@@ -1717,14 +1717,21 @@ input.fileck{margin:0}
 .hero .logo{width:52px;height:52px;border-radius:16px;background:var(--grad);color:#fff;display:grid;place-items:center;font-size:23px;flex:none;box-shadow:0 14px 26px -14px rgba(91,108,255,.7)}
 .hero h1{margin:2px 0 8px;font-size:clamp(22px,2.2vw,28px);line-height:1.2;word-break:break-word;overflow-wrap:anywhere;letter-spacing:-.035em}
 .hero .muted{margin-bottom:8px}
-.share-shell{display:grid;grid-template-columns:minmax(0,.82fr) minmax(0,1.18fr);gap:14px;align-items:start}
+.share-shell{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);grid-template-areas:"hero hero" "main side";gap:14px;align-items:start;width:100%}
+.share-shell.alone{grid-template-columns:minmax(0,1fr);grid-template-areas:"hero" "main"}
 .share-side,.share-main{display:flex;flex-direction:column;gap:14px;min-width:0}
+.share-main{grid-area:main}
+.share-side{grid-area:side}
 .share-shell .card{margin-bottom:0}
-.share-hero{padding:24px 24px 22px}
+.share-hero{grid-area:hero;padding:24px 26px 22px}
 .share-hero .chips{margin-top:4px}
+.share-hero.has-note{display:grid;grid-template-columns:minmax(0,.78fr) minmax(0,1.22fr);gap:14px 26px;align-items:start}
+.hero-note{min-width:0}
+.hero-note .note{margin-top:0}
 .share-main>.card{padding:10px 22px!important}
 .share-main>.foot{margin-top:0}
 .share-side .card{scroll-margin-top:16px}
+.share-side .drop{min-height:168px}
 .sf{display:flex;align-items:center;gap:12px 14px;padding:15px 0;border-top:1px solid var(--line);flex-wrap:wrap;scroll-margin-top:16px}
 .sf:first-child{border-top:0}
 .sf:target{animation:flash 2s ease-out}
@@ -1749,7 +1756,7 @@ input.fileck{margin:0}
 .share-side .drop-orb svg{width:21px;height:21px}
 
 /* 接收链接上传页 */
-.recv-shell{display:grid;grid-template-columns:minmax(0,.82fr) minmax(0,1.18fr);gap:14px;align-items:center;min-height:calc(100vh - 110px);min-height:calc(100dvh - 110px);padding-top:0}
+.recv-shell{display:grid;grid-template-columns:minmax(0,.95fr) minmax(0,1.05fr);gap:14px;align-items:center;min-height:calc(100vh - 110px);min-height:calc(100dvh - 110px);padding-top:0}
 .recv-shell>.card{margin-bottom:0}
 .recv-info{padding:26px 26px 24px}
 .recv-points{list-style:none;margin:20px 0 0;padding:16px 0 0;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:9px}
@@ -1762,7 +1769,7 @@ input.fileck{margin:0}
 .recv-upload #res{margin-top:10px}
 
 /* 在线记事本 */
-.note-grid{display:grid;grid-template-columns:minmax(0,1.32fr) minmax(300px,.68fr);gap:14px;align-items:start}
+.note-grid{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(320px,.6fr);gap:14px;align-items:start}
 .note-grid>.card{margin-bottom:0}
 .note-side{position:sticky;top:22px}
 .nt-top{display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:8px}
@@ -1882,13 +1889,13 @@ html.pv-lock,html.pv-lock body{overflow:hidden}
 @keyframes spin{to{transform:rotate(360deg)}}
 
 /* ===== 响应式 ===== */
-@media (max-width:1100px){
-  .share-shell,.recv-shell{grid-template-columns:minmax(0,1fr)}
-  .recv-shell{min-height:0;align-items:start;margin-top:8px}
+@media (max-width:900px){
+  .share-shell,.share-shell.alone{grid-template-columns:minmax(0,1fr);grid-template-areas:"hero" "main" "side"}
+  .share-shell.alone{grid-template-areas:"hero" "main"}
   .share-side{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));align-items:start;gap:14px}
-  .share-side>.foot{display:none}
-}
-@media (max-width:980px){
+  .share-hero.has-note{display:block}
+  .share-hero.has-note .hero-note{margin-top:14px}
+  .recv-shell{grid-template-columns:minmax(0,1fr);min-height:0;align-items:start;margin-top:8px}
   .note-grid{grid-template-columns:minmax(0,1fr)}
   .note-side{position:static}
   .nt-body{min-height:46vh}
@@ -1912,8 +1919,8 @@ html.pv-lock,html.pv-lock body{overflow:hidden}
 }
 @media (max-width:700px){
   .wrap{padding:14px 12px 84px}
-  .wrap-md{padding:14px 10px 80px}
-  .page-note .wrap-lg{padding:14px 10px 80px}
+  .wrap-md{padding:12px 10px 76px}
+  .page-note .wrap-lg{padding:12px 10px 76px}
   .card{padding:16px;border-radius:18px}
   h1{font-size:20px}
   .stats{gap:8px}
@@ -1933,7 +1940,8 @@ html.pv-lock,html.pv-lock body{overflow:hidden}
   .frow .acts{grid-column:1/-1;justify-content:flex-start}
   .ftable:not(.nock) .frow .acts{padding-left:28px}
   .share-main>.card{padding:10px 16px!important}
-  .share-hero,.recv-info{padding:20px 18px}
+  .share-hero,.recv-info{padding:18px 16px}
+  .share-hero.has-note .hero-note{margin-top:12px}
   .recv-upload{padding:16px}
   .recv-upload .drop{min-height:184px}
   .sf-manage{padding-left:0}
@@ -3383,17 +3391,20 @@ document.getElementById('addForm').addEventListener('submit', function(ev){
             if nodl else "图片、视频、音频、PDF 和文本可点「查看」在线预览，其他文件请下载。")
     if manage and share_nodl(share):
         manage_note += "<div class='note'>这个分享已关闭下载：别人打开时看不到下载按钮，也无法下载文件。你是管理者，仍可下载。</div>"
-    return page("下载文件", f"""<div class='share-shell'>
-<div class='share-side'>
-<div class='card share-hero'><div class='hero'><div class='logo' aria-hidden='true'>📦</div>
+    hero_cls = "card share-hero has-note" if manage_note else "card share-hero"
+    hero_note = f"<div class='hero-note'>{manage_note}</div>" if manage_note else ""
+    share_cls = "share-shell" if add_form else "share-shell alone"
+    share_side = f"<div class='share-side'>{add_form}</div>" if add_form else ""
+    return page("下载文件", f"""<div class='{share_cls}'>
+<div class='{hero_cls}'><div class='hero'><div class='logo' aria-hidden='true'>📦</div>
 <div style='min-width:0'><h1>{title}</h1>
 <div class='chips'><span class='chip'>共 <b>{len(files)}</b> 个文件</span><span class='chip'>{hsize(total)}</span>
-<span class='chip'>到期：<b>{htime(share['expires'])}</b></span></div></div></div>{manage_note}</div>
-{add_form}</div>
+<span class='chip'>到期：<b>{htime(share['expires'])}</b></span></div></div></div>{hero_note}</div>
 <div class='share-main'>
 <div class='card' style='padding-top:6px;padding-bottom:6px'>{listing}</div>
 <p class='foot'>{foot}</p>
 </div>
+{share_side}
 </div>
 {preview}""")
 
