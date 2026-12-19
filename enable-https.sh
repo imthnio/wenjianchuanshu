@@ -42,12 +42,14 @@ EOF
   fi
 }
 
-# 把公网端口的 TCP MSS 钳到和 minishare 一样（默认 1220）。
+# 可选：把公网端口的 TCP MSS 钳小（只有显式设置 SHARE_MSS 才启用，默认不钳）。
 # Python 只钳自己 listen 的套接字。换成 Caddy 之后，访客连的是 Caddy，
-# 大包被 PMTU 黑洞丢掉时，上传会一直停在某个百分比。规则已存在就跳过。
+# 大包被 PMTU 黑洞丢掉时，上传会一直停在某个百分比。默认钳到 1220 会让
+# 所有访客的连接都只发 1220 字节的段，白白损失吞吐，所以改成按需开启：
+# 只有链路确实有 PMTU 黑洞时才用 SHARE_MSS=1220 运行本脚本。规则已存在就跳过。
 clamp_public_mss() {
-  _mss="${SHARE_MSS:-1220}"
-  if [ "$_mss" = "0" ]; then
+  _mss="${SHARE_MSS:-0}"
+  if [ "$_mss" = "0" ] || [ -z "$_mss" ]; then
     return 0
   fi
   for _fw in iptables ip6tables; do
@@ -415,7 +417,14 @@ echo "[6] Caddy 监听 ${PORT}，Python 后端使用独立本地端口 ${BACKEND
 cat > /etc/caddy/Caddyfile <<EOF
 https://$DOMAIN:$PORT {
 	tls $CERTDIR/fullchain.pem $CERTDIR/privkey.pem
-	reverse_proxy 127.0.0.1:$BACKEND_PORT
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:$BACKEND_PORT {
+		flush_interval -1
+		transport http {
+			read_buffer 64KiB
+			write_buffer 64KiB
+		}
+	}
 }
 EOF
 
@@ -702,7 +711,14 @@ if [ -f /etc/caddy/Caddyfile ]; then
 fi
 cat > /etc/caddy/Caddyfile <<EOF
 $DOMAIN {
-	reverse_proxy $UPSTREAM
+	encode zstd gzip
+	reverse_proxy $UPSTREAM {
+		flush_interval -1
+		transport http {
+			read_buffer 64KiB
+			write_buffer 64KiB
+		}
+	}
 }
 EOF
 echo "配置已写入 /etc/caddy/Caddyfile"

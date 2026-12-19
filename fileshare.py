@@ -15,7 +15,8 @@ minishare —— 极简文件分享 / 接收服务
   SHARE_PORT        监听端口，默认 8080
   SHARE_DATA        数据目录，默认 ./data
   SHARE_MAX_UPLOAD  单次上传上限(字节)，默认 10GB
-  SHARE_MSS         TCP MSS 上限，默认 1220（防 PMTU 黑洞）；设 0 不限制
+  SHARE_MSS         TCP MSS 上限，默认 0（不限制，走内核 PMTU 探测）；只有链路
+                    存在 PMTU 黑洞、大包被静默丢弃时才设成 1220 左右
 """
 import os
 import sys
@@ -51,11 +52,13 @@ PORT = int(os.environ.get("SHARE_PORT", "8080"))
 MAX_UPLOAD = int(os.environ.get("SHARE_MAX_UPLOAD", str(10 * 1024 ** 3)))
 SESSION_DAYS = 30
 CHUNK = 65536
-# TCP MSS 上限：某些链路存在 PMTU 黑洞——服务端发出的大包被中间
-# 环节静默丢弃，ICMP 分片通知又回不来，连接就会一直卡住（能握手、
-# 小包能过，只有大回复回不来）。把 MSS 钳小后服务端只发小包，
-# 这类链路也能正常工作；正常链路几乎无影响。设为 0 则不限制。
-MSS = int(os.environ.get("SHARE_MSS", "1220"))
+# TCP MSS 上限。以前默认钳到 1220 来防 PMTU 黑洞，代价是所有访客（包括
+# 经 Caddy 的 HTTPS 流量）都只发 1220 字节的段：包数多出约 20%，在丢包
+# 链路上单连接吞吐按 MSS 成比例下降，大文件下载和视频起播都被拖慢。
+# 现在默认不钳（0），让内核按链路真实 MTU 走；PMTU 黑洞由
+#   sysctl net.ipv4.tcp_mtu_probing=1
+# 自适应处理（见 tune-network.sh）。只有确实需要强制钳小时才设 SHARE_MSS。
+MSS = int(os.environ.get("SHARE_MSS", "0"))
 
 # Cloudflare 公布的网段（2026-09-24）。只用来判断连上来的是不是 Cloudflare。
 # 是的话，登录限流按访客自己的 IP 算，避免所有人挤在同一个 Cloudflare 地址上。
@@ -4306,28 +4309,28 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if getattr(self, "_head_only", False):
             return
-        with open(path, "rb") as f:
-            f.seek(start)
-            remaining = length
-            while remaining > 0:
-                chunk = f.read(min(CHUNK, remaining))
-                if not chunk:
-                    # 文件中途变短（被删/被截断）：已声明的 Content-Length 发不满，
-                    # 只能断开连接，让客户端知道这次响应不完整。
-                    self.close_connection = True
-                    break
-                try:
-                    self.wfile.write(chunk)
-                except OSError:
-                    # 客户端提前关了（比如只预读了视频开头），或者长时间不读
-                    # （iOS 暂停播放时会停着连接不读，120 秒后发送超时）。
-                    # 响应头和部分正文已经发出：这时绝不能再回 500 页面——之前
-                    # 超时异常落到 do_GET 的通用 except，把 "HTTP/1.1 500" 和
-                    # 错误页 HTML 接着写进了视频数据流里。直接关连接，
-                    # 播放器会用新的 Range 请求从断点接着取。
-                    self.close_connection = True
-                    break
-                remaining -= len(chunk)
+        if length <= 0:
+            return
+        # 零拷贝发送：Linux 上 socket.sendfile 走内核 sendfile(2)，文件页缓存
+        # 直接进套接字发送队列，不再「读进 Python 字节串再 sendall」每 64KB
+        # 拷两次、进一次解释器。没有 sendfile 的平台由 Python 自动退回普通
+        # send 循环。Range 请求只送 [start, start+length) 这一段。
+        with open(path, "rb", buffering=0) as f:
+            try:
+                sent = self.connection.sendfile(f, start, length)
+            except (OSError, ValueError):
+                # 客户端提前关了（比如只预读了视频开头），或者长时间不读
+                # （iOS 暂停播放时会停着连接不读，120 秒后发送超时）。
+                # 响应头和部分正文已经发出：这时绝不能再回 500 页面——之前
+                # 超时异常落到 do_GET 的通用 except，把 "HTTP/1.1 500" 和
+                # 错误页 HTML 接着写进了视频数据流里。直接关连接，
+                # 播放器会用新的 Range 请求从断点接着取。
+                self.close_connection = True
+                return
+            if sent != length:
+                # 文件中途变短（被删/被截断）：已声明的 Content-Length 发不满，
+                # 只能断开连接，让客户端知道这次响应不完整。
+                self.close_connection = True
 
     def _send_file(self, path, filename):
         ctype = guess_type(filename)
