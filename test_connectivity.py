@@ -1697,6 +1697,53 @@ class Connectivity(unittest.TestCase):
         self.assertEqual([r["filename"] for r in app.all_files(
             {"id": owner["id"], "is_admin": False})], ["owned.txt"])
 
+    def test_delete_share_with_files_admin_only(self):
+        # 删除链接时可以选“连同文件一起删除”：管理员可用，文件从磁盘、
+        # 数据库和控制台“全部文件”里一起消失；普通用户不能删文件。
+        with self.server("127.0.0.1") as port:
+            app.create_user("del_admin_pw", is_admin=True)
+            app.create_user("del_user_pw")
+            _, acookie, _ = self._t_login(port, "del_admin_pw")
+            _, ucookie, _ = self._t_login(port, "del_user_pw")
+            # 普通用户自己的分享：请求连文件一起删 → 403，文件和链接都还在
+            usid = self._upload_share(port, ucookie, "user-gone.txt", b"bye", "text/plain")
+            ustored = app.share_files(usid)[0]["stored"]
+            s, j = self._t_api(port, "/api/delete", {"id": usid, "files": "1"}, ucookie)
+            self.assertEqual(s, 403, j)
+            self.assertFalse(j["ok"])
+            self.assertTrue(os.path.exists(os.path.join(app.FILES_DIR, ustored)))
+            self.assertIsNotNone(app.get_share(usid))
+            # 只删链接（不带 files）：文件保留，控制台标为“链接已删”
+            sid = self._upload_share(port, acookie, "keep-gone.txt", b"keep", "text/plain")
+            stored = app.share_files(sid)[0]["stored"]
+            s, j = self._t_api(port, "/api/delete", {"id": sid}, acookie)
+            self.assertEqual(s, 200, j)
+            self.assertTrue(j["ok"])
+            self.assertTrue(os.path.exists(os.path.join(app.FILES_DIR, stored)))
+            with app.db() as c:
+                self.assertEqual(c.execute("SELECT COUNT(*) FROM files WHERE share_id=?", (sid,)).fetchone()[0], 1)
+            # 管理员删用户分享并连文件一起删：磁盘、记录、链接都没了
+            s, j = self._t_api(port, "/api/delete", {"id": usid, "files": "1"}, acookie)
+            self.assertEqual(s, 200, j)
+            self.assertTrue(j["ok"])
+            self.assertEqual(j["files"], 1)
+            self.assertFalse(os.path.exists(os.path.join(app.FILES_DIR, ustored)))
+            self.assertIsNone(app.get_share(usid))
+            self.assertEqual(app.share_files(usid), [])
+            dash = app.dash_page([], {"id": 1, "is_admin": True}).decode("utf-8")
+            self.assertNotIn("user-gone.txt", dash)
+            self.assertIn("keep-gone.txt", dash)
+            self.assertIn("链接已删", dash)
+            # 控制台：管理员有“删除链接和文件”按钮，普通用户没有
+            sid2 = self._t_mk_recv_share(port, acookie, "按钮")
+            share = app.get_share(sid2)
+            dash = app.dash_page([share], {"id": 1, "is_admin": True}).decode("utf-8")
+            self.assertIn("删除链接和文件</button>", dash)
+            self.assertIn('onclick="delShareFiles(', dash)
+            user_dash = app.dash_page([share], {"id": 2, "is_admin": False}).decode("utf-8")
+            self.assertNotIn("删除链接和文件</button>", user_dash)
+            self.assertNotIn('onclick="delShareFiles(', user_dash)
+
     def test_dash_forms_use_postform(self):
         # 回归测试：添加用户/改密码曾用 new URLSearchParams([...fd]) 且没有 .catch，
         # 某些浏览器或网络下请求失败时页面静默、看起来"点了没反应"。

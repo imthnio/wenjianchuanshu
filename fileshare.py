@@ -642,6 +642,25 @@ def delete_share(sid):
     with db() as c:
         c.execute("DELETE FROM shares WHERE id=?", (sid,))
 
+def delete_share_with_files(sid):
+    """删除分享链接，并连同只属于这个分享的文件一起删除（磁盘 + 记录）。
+    文件从此不再出现在控制台的“全部文件”里；同一份数据被硬链接到别的
+    分享的，那些分享里的目录项各自独立，不受影响。"""
+    removed = 0
+    with db() as c:
+        # 和删除文件、修改分享串行，避免验证之后文件又被别的请求加进来。
+        c.execute("BEGIN IMMEDIATE")
+        rows = c.execute("SELECT id, stored FROM files WHERE share_id=?", (sid,)).fetchall()
+        for r in rows:
+            try:
+                os.unlink(os.path.join(FILES_DIR, r["stored"]))
+            except OSError:
+                pass
+            c.execute("DELETE FROM files WHERE id=?", (r["id"],))
+            removed += 1
+        c.execute("DELETE FROM shares WHERE id=?", (sid,))
+    return removed
+
 def all_files(user):
     # 已过期的分享（每小时会被清理线程删掉）在删掉之前也不显示，
     # 否则控制台"全部文件"里会躺着打不开链接的幽灵文件。
@@ -2145,6 +2164,10 @@ def dash_page(shares, user, public_base=""):
                      else f"<span class='badge recv'>用户#{s['owner_id']}</span>")
         # 提取密码只用于发送分享（接收链接是给别人上传的，不加密码）
         pw_info, pw_btns, copy_pw = "", "", ""
+        # 管理员可以“删除链接和文件”：链接失效，文件也从“全部文件”里消失。
+        del_files_btn = (f"<button class='danger sm' title='链接和里面的文件一起删除，文件不再出现在「全部文件」里' "
+                         f"onclick=\"delShareFiles('{s['id']}')\">{icon('trash')}删除链接和文件</button>"
+                         if is_admin else "")
         if s["type"] == "send":
             if s["pw"]:
                 # 复制链接时一起带上提取码（密码只含数字和字母，可以直接放进 JS 字符串）
@@ -2177,6 +2200,7 @@ def dash_page(shares, user, public_base=""):
 <button class='ghost sm' onclick="editTitle('{s['id']}')">{icon('edit')}改备注</button>
 <button class='ghost sm' onclick="editExpiry('{s['id']}')">{icon('clock')}改过期</button>
 {pw_btns}<button class='danger sm' onclick="delShare('{s['id']}')">{icon('trash')}删除链接</button>
+{del_files_btn}
 </div></div>""")
     frows = []
     total_size = 0
@@ -2430,8 +2454,12 @@ function copyLink(id, p, pw){{
   copyText(t, el);
 }}
 function delShare(id){{
-  if(!confirm('确定删除这个分享链接吗？文件会保留，可在「全部文件」里手动删除。')) return;
+  if(!confirm('确定删除这个分享链接吗？文件会保留，可在「全部文件」里手动删除。若想连文件一起删，请用「删除链接和文件」。')) return;
   apiPost('/api/delete','id='+encodeURIComponent(id));
+}}
+function delShareFiles(id){{
+  if(!confirm('确定删除这个分享链接，并连同里面的文件一起删除吗？\\n文件会从「全部文件」里消失，无法恢复。')) return;
+  apiPost('/api/delete','id='+encodeURIComponent(id)+'&files=1');
 }}
 function toggleAllFiles(){{
   var cks=document.querySelectorAll('.fileck'), all=true, i;
@@ -4950,6 +4978,13 @@ class Handler(BaseHTTPRequestHandler):
                 # 普通用户只能取消自己的分享链接，管理员可以取消任何人的
                 if not can_manage_share(user, s):
                     return self._json({"ok": False, "error": "只能删除自己的分享"}, 403)
+                # files=1：连同这个分享里的文件一起删（磁盘 + 记录）。
+                # 删文件历来只有管理员可以，这里保持一致。
+                if (f.get("files") or "").strip().lower() in ("1", "true", "yes", "on"):
+                    if not user["is_admin"]:
+                        return self._json({"ok": False, "error": "只有管理员可以连同文件一起删除"}, 403)
+                    removed = delete_share_with_files(sid)
+                    return self._json({"ok": True, "files": removed})
                 delete_share(sid)
                 return self._json({"ok": True})
 
