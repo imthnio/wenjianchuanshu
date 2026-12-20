@@ -26,6 +26,7 @@ import json
 import time
 import hmac
 import html
+import contextlib
 import ipaddress
 import socket
 import mimetypes
@@ -276,10 +277,25 @@ def resolve_link_base(peer, host, headers, listen_port):
     return caddy_public_base(listen_port)
 
 # ---------------- 数据库 ----------------
+@contextlib.contextmanager
 def db():
+    # sqlite3.Connection 自带的 with 只负责提交/回滚，不会关闭连接。
+    # 调用方都写成 `with db() as c:`；之前每个请求结束都靠 GC 回收连接，
+    # 异常栈持有局部变量时连接迟迟不关（测试里出现上千条 unclosed
+    # database 警告），并发高时会累积文件描述符。退出上下文时统一关闭。
     c = sqlite3.connect(DB_PATH, timeout=30)
     c.row_factory = sqlite3.Row
-    return c
+    try:
+        yield c
+        c.commit()
+    except BaseException:
+        try:
+            c.rollback()
+        except sqlite3.Error:
+            pass
+        raise
+    finally:
+        c.close()
 
 def setup_token_path():
     return os.path.join(DATA_DIR, "setup-token")
@@ -3815,6 +3831,20 @@ class Handler(BaseHTTPRequestHandler):
         if pending:
             self.close_connection = True
 
+    def _framing_bad(self):
+        """请求体分帧是否含糊：只接受单个纯数字的 Content-Length。
+        之前 Transfer-Encoding: chunked 会被当成没有请求体（_form 读到 0 字节），
+        或重复/非法的 Content-Length 只按第一个值读，剩下的字节留在 keep-alive
+        连接里被当成下一个 HTTP 请求解析（请求走私/响应错位）。"""
+        if self.headers.get("Transfer-Encoding") is not None:
+            return True
+        values = self.headers.get_all("Content-Length") or []
+        if len(values) > 1:
+            return True
+        if values and not re.fullmatch(r"[0-9]{1,19}", values[0].strip()):
+            return True
+        return False
+
     def _discard_body(self, n):
         # 把已经声明的请求体读掉再回响应。不读的话，浏览器还在上传、
         # 服务端的响应又写不进填满的发送窗口，两边一起卡住。
@@ -4437,6 +4467,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self._resp_started = False
         try:
+            if self._framing_bad():
+                return self._fail_close({"ok": False, "error": "请求格式无效"}, 400)
             # 本应用的 GET 接口都不读请求体：带 body 的 GET 直接标记关连接，
             # 否则残留 body 会污染同一 keep-alive 连接上的下一个请求。
             self._close_if_body_pending()
@@ -4662,6 +4694,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self._resp_started = False
         try:
+            if self._framing_bad():
+                return self._fail_close({"ok": False, "error": "请求格式无效"}, 400)
             p = urlparse(self.path).path
             if self._cross_site_post():
                 self._close_if_body_pending()

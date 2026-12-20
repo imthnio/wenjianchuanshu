@@ -3,11 +3,13 @@ import http.client
 import importlib.util
 import json
 import os
-from pathlib import Path
+import socket
+import sqlite3
 import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 from urllib.parse import urlencode
 
 spec = importlib.util.spec_from_file_location('security_app', Path(__file__).with_name('fileshare.py'))
@@ -327,6 +329,67 @@ class SecurityTest(unittest.TestCase):
         self.assertEqual(s, 200)
         self.assertIn("application/json", h["content-type"])
         self.assertTrue(json.loads(body)["ok"])
+
+    def test_db_connection_closes_and_rolls_back(self):
+        # 回归：sqlite3.Connection 的 with 不关闭连接，之前每个请求结束后
+        # 连接只能等 GC 回收（测试出现大量 unclosed database 警告）。
+        with app.db() as c:
+            self.assertEqual(c.execute("SELECT 1").fetchone()[0], 1)
+        with self.assertRaises(sqlite3.ProgrammingError):
+            c.execute("SELECT 1")
+        with self.assertRaises(RuntimeError):
+            with app.db() as c2:
+                c2.execute("INSERT INTO meta(k,v) VALUES('rollback-probe','1')")
+                raise RuntimeError("boom")
+        with self.assertRaises(sqlite3.ProgrammingError):
+            c2.execute("SELECT 1")
+        with app.db() as c3:
+            row = c3.execute("SELECT v FROM meta WHERE k='rollback-probe'").fetchone()
+        self.assertIsNone(row)
+
+    def _raw_exchange(self, payload):
+        s = socket.create_connection(('127.0.0.1', self.server.server_port), timeout=5)
+        try:
+            s.sendall(payload)
+            s.settimeout(1.0)
+            chunks = []
+            while True:
+                try:
+                    data = s.recv(65536)
+                except socket.timeout:
+                    break
+                if not data:
+                    break
+                chunks.append(data)
+            return b"".join(chunks)
+        finally:
+            s.close()
+
+    def test_ambiguous_body_framing_rejected_without_desync(self):
+        # 回归：chunked 或重复/非法 Content-Length 的 POST 之前会被当成 0 字节
+        # 请求体处理，剩余字节留在 keep-alive 连接里被解析成下一个请求。
+        body = b"pw=whatever"
+        smuggled = b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        chunked = (b"POST /login HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                   b"Content-Type: application/x-www-form-urlencoded\r\n"
+                   b"Transfer-Encoding: chunked\r\n\r\n"
+                   + ("%x\r\n" % len(body)).encode() + body + b"\r\n0\r\n\r\n" + smuggled)
+        duplicated = (b"POST /login HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                      b"Content-Type: application/x-www-form-urlencoded\r\n"
+                      b"Content-Length: 0\r\nContent-Length: " + str(len(body)).encode()
+                      + b"\r\n\r\n" + body + smuggled)
+        invalid = (b"POST /login HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                   b"Content-Type: application/x-www-form-urlencoded\r\n"
+                   b"Content-Length: +7\r\n\r\n" + body)
+        for payload in (chunked, duplicated, invalid):
+            resp = self._raw_exchange(payload)
+            self.assertTrue(resp.startswith(b"HTTP/1.1 400 "), resp[:80])
+            self.assertEqual(resp.count(b"HTTP/1.1 "), 1, resp[:300])
+            self.assertIn(b"Connection: close", resp)
+        # 正常表单请求不受影响
+        s, _, page = self.req("POST", "/login", {}, {"pw": "wrong"})
+        self.assertEqual(s, 200)
+        self.assertIn("密码错误".encode("utf-8"), page)
 
     def test_no_raw_bidi_controls_in_source(self):
         src = Path(__file__).with_name('fileshare.py').read_text(encoding='utf-8')
