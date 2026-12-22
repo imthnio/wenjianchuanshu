@@ -1371,7 +1371,14 @@ def parse_multipart(rfile, content_length, boundary, max_bytes):
                     charge(n)
                     del buf[:-keep]
                 if not fill(keep + 1):
-                    raise BadUpload("truncated data")
+                    # 请求体已到末尾。结尾分界符后面只有 "--" 两个字节（没有
+                    # CRLF），整段只有 len(delim)+2 字节，比 keep+1 少：数据
+                    # 为空、且刚好读在 64KB 块边界上时，buf 里其实已经是完整
+                    # 结尾。只要 buf 里找得到分界符就回到循环开头按完整分界符
+                    # 处理；找不到（或不够 "--" 两个字节）才是真的被截断。
+                    if bytes(buf).find(delim) == -1:
+                        raise BadUpload("truncated data")
+                    continue
         except BaseException:
             try:
                 out.close()
@@ -1406,7 +1413,11 @@ def parse_multipart(rfile, content_length, boundary, max_bytes):
                 if len(data) > limit:
                     raise BadUpload("field too large")
             if not fill(keep + 1):
-                raise BadUpload("truncated data")
+                # 同 read_data_file：空字段恰好落在读块边界上时，结尾分界符
+                # 已经在 buf 里，只是比 keep+1 短，不能当成截断。
+                if bytes(buf).find(delim) == -1:
+                    raise BadUpload("truncated data")
+                continue
 
     try:
         # 跳过 preamble，定位第一个 boundary

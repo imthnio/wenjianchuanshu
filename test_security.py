@@ -272,6 +272,83 @@ class SecurityTest(unittest.TestCase):
             sock.close()
         self.assertTrue(resp.startswith(b"HTTP/1.1 400 "), resp[:80])
 
+    def test_parse_multipart_empty_last_part_at_eof(self):
+        # 回归：结尾分界符 "--" 后只有 2 个字节，比 keep+1 短。最后一个是空字段
+        # （read_data_mem）或空文件（read_data_file）、且刚好读在块边界上时，
+        # buf 里其实已经是完整结尾，之前却抛 BadUpload("truncated data")。
+        import io
+        boundary = "BOUNDx"
+
+        class SlowReader(io.BytesIO):
+            def read(self, n=-1):
+                return super().read(1 if n != 0 else 0)
+
+        bodies = (
+            # 空字段在最后（read_data_mem）
+            (b'--BOUNDx\r\nContent-Disposition: form-data; name="f"; filename="e.txt"\r\n\r\n\r\n'
+             b'--BOUNDx\r\nContent-Disposition: form-data; name="a"\r\n\r\n\r\n'
+             b'--BOUNDx--', {"a": ""}, [("e.txt", 0)]),
+            # 空文件在最后（read_data_file）
+            (b'--BOUNDx\r\nContent-Disposition: form-data; name="a"\r\n\r\n\r\n'
+             b'--BOUNDx\r\nContent-Disposition: form-data; name="f"; filename="e.txt"\r\n\r\n\r\n'
+             b'--BOUNDx--', {"a": ""}, [("e.txt", 0)]),
+        )
+        for body, want_fields, want_files in bodies:
+            fields, files = app.parse_multipart(
+                SlowReader(body), len(body), boundary.encode(), 1000)
+            self.assertEqual(fields, want_fields)
+            self.assertEqual([(f["filename"], f["size"]) for f in files], want_files)
+            for fo in files:
+                os.unlink(os.path.join(app.FILES_DIR, fo["stored"]))
+        # 真正被截断（结尾少一个 "-"）仍然必须拒绝
+        broken = (b'--BOUNDx\r\nContent-Disposition: form-data; name="a"\r\n\r\n\r\n'
+                  b'--BOUNDx-')
+        with self.assertRaises(app.BadUpload):
+            app.parse_multipart(SlowReader(broken), len(broken), boundary.encode(), 1000)
+
+    def test_empty_final_file_at_read_chunk_boundary_over_http(self):
+        # 回归（真实 HTTP）：匿名接收链接上传一个 0 字节文件，若最后这个 part 的
+        # 头部刚好结束在 64KB 读块边界（65536 字节）上，rfile.read 读完头部后
+        # buf 为空、剩余只有结尾分界符 39 字节 < keep+1，之前直接 400
+        # "上传解析失败: truncated data"，文件根本传不上去。
+        import socket
+        now = int(time.time())
+        with app.db() as c:
+            c.execute("INSERT INTO shares(id,type,title,created,expires,owner_id)"
+                      " VALUES('rbound','receive','t',?,0,1)", (now,))
+        boundary = "----WebKitFormBoundaryABC123xyz"
+
+        def part(name, filename, data):
+            head = '--%s\r\nContent-Disposition: form-data; name="%s"' % (boundary, name)
+            if filename is not None:
+                head += '; filename="%s"\r\nContent-Type: application/octet-stream' % filename
+            return (head + "\r\n\r\n").encode() + data + b"\r\n"
+
+        tail = ("--%s--\r\n" % boundary).encode()
+        last = part("file", "empty.txt", b"")
+        pad = 65536 - (len(part("pad", None, b"")) + len(last) - 2)
+        body = part("pad", None, b"P" * pad) + last + tail
+        self.assertEqual(len(body) - len(tail) - 2, 65536)
+        sock = socket.create_connection(("127.0.0.1", self.server.server_port), timeout=5)
+        try:
+            sock.sendall((
+                "POST /r/rbound/upload HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                "Content-Type: multipart/form-data; boundary=%s\r\n"
+                "Content-Length: %d\r\nConnection: close\r\n\r\n" % (boundary, len(body))
+            ).encode() + body)
+            resp = b""
+            while True:
+                data = sock.recv(65536)
+                if not data:
+                    break
+                resp += data
+        finally:
+            sock.close()
+        self.assertTrue(resp.startswith(b"HTTP/1.1 200 "), resp[:160])
+        with app.db() as c:
+            row = c.execute("SELECT filename, size FROM files WHERE share_id='rbound'").fetchone()
+        self.assertEqual((row["filename"], row["size"]), ("empty.txt", 0))
+
     def test_truncated_form_rejected_and_preserves_note(self):
         # 回归：POST 表单在读满 Content-Length 前断开时，不能静默按截断内容写入（会截断笔记）
         import socket
